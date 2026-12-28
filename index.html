@@ -193,6 +193,7 @@ html[data-theme=mono] .fmt button.on{color:#000;font-weight:700}
 #ed[data-mode=script]>div[data-t=paren]::before{content:"("}
 #ed[data-mode=script]>div[data-t=paren]::after{content:")"}
 #ed[data-mode=script]>div[data-t=transition]{text-transform:uppercase;text-align:right}
+#ed[data-mode=script]>div[data-t=center]{text-align:center}
 #ed[data-mode=script].is-empty>div:first-child::after{text-transform:uppercase;font-weight:400}
 
 /* lyrics */
@@ -203,6 +204,7 @@ html[data-theme=mono] .fmt button.on{color:#000;font-weight:700}
   line-height:1.9;min-height:1.9em;margin-top:.5em;
 }
 #ed[data-mode=lyrics]>div[data-t=section]:first-child{margin-top:0}
+#ed[data-mode=lyrics]>div[data-t=chords]{font-family:var(--courier);font-size:.8em;font-weight:700;color:var(--accent);line-height:1.5;min-height:1.5em;margin-top:.35em}
 #ed[data-mode=lyrics]>div[data-syl]::before{
   content:attr(data-syl);position:absolute;right:100%;margin-right:2.2rem;top:0;
   font-family:var(--ui);font-size:.72rem;font-weight:500;color:var(--mute);font-variant-numeric:tabular-nums;
@@ -393,6 +395,8 @@ function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=c
 function median(a){if(!a.length)return 0;var s=a.slice().sort(function(x,y){return x-y});return s[Math.floor(s.length/2)]}
 function pct(a,p){if(!a.length)return 0;var s=a.slice().sort(function(x,y){return x-y});return s[Math.min(s.length-1,Math.floor(s.length*p))]}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
+function native(msg){try{var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.native;if(h){h.postMessage(msg);return true}}catch(e){}return false}
+var isNative=!!(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.native);
 function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 
 var mem={},storageOK=true;
@@ -408,12 +412,12 @@ var MODES={
     types:{p:'Text',h1:'Title',h2:'Heading',quote:'Quote',bullet:'List'},
     next:{p:'p',h1:'p',h2:'p',quote:'quote',bullet:'bullet'}},
   script:{name:'Script',def:'action',ph:'Int. kitchen - night',
-    types:{scene:'Scene',action:'Action',character:'Character',dialogue:'Dialogue',paren:'Parenthetical',transition:'Transition'},
-    next:{scene:'action',action:'action',character:'dialogue',paren:'dialogue',dialogue:'character',transition:'scene'},
+    types:{scene:'Scene',action:'Action',character:'Character',dialogue:'Dialogue',paren:'Parenthetical',transition:'Transition',center:'Centered'},
+    next:{scene:'action',action:'action',character:'dialogue',paren:'dialogue',dialogue:'character',transition:'scene',center:'action'},
     cycle:['action','character','dialogue','paren','transition','scene']},
   lyrics:{name:'Lyrics',def:'line',ph:'First line',
-    types:{line:'Line',section:'Section'},
-    next:{line:'line',section:'line'}}
+    types:{line:'Line',section:'Section',chords:'Chords'},
+    next:{line:'line',section:'line',chords:'line'}}
 };
 var SECTIONS=['Verse','Chorus','Pre-chorus','Bridge','Hook','Intro','Outro'];
 var SIZES=[0.88,1,1.12,1.26,1.42];
@@ -636,13 +640,6 @@ function markCurrent(){
 }
 
 /* ================= editing ================= */
-var SECTION_RE=/^(intro|verse|pre[- ]?chorus|chorus|post[- ]?chorus|hook|bridge|refrain|interlude|outro|breakdown|drop|coda|tag|instrumental|solo)(\s*\d+)?\s*[:.]?$/i;
-function asSection(s){
-  s=s.trim();var m=/^\[(.+)\]$/.exec(s);
-  if(m)return m[1].trim();
-  if(SECTION_RE.test(s))return s.replace(/[:.]$/,'').replace(/^./,function(c){return c.toUpperCase()});
-  return null;
-}
 function deleteSelection(){
   var s=sel();if(!s||s.isCollapsed)return;
   document.execCommand('delete');normalize(true);
@@ -654,7 +651,7 @@ function onEnter(){
   var b=curBlock();if(!b)return;
   var M=MODES[doc.mode],t=T(b),empty=!b.textContent;
   if(empty&&t!==M.def){b.setAttribute('data-t',M.def);setCaret(b,0);changed(true);return}
-  if(doc.mode==='lyrics'&&t==='line'){var sec=asSection(b.textContent);if(sec){b.textContent=sec;b.setAttribute('data-t','section');t='section';setCaret(b,sec.length)}}
+  if(doc.mode==='lyrics'&&t==='line'){var sec=asSection(b.textContent,true);if(sec){b.textContent=sec;b.setAttribute('data-t','section');t='section';setCaret(b,sec.length)}}
   s=sel();var r=s.getRangeAt(0);
   var atStart=!empty&&offsetIn(b,r.startContainer,r.startOffset)===0;
   var tail=document.createRange();tail.selectNodeContents(b);
@@ -688,7 +685,7 @@ function setType(t){
   var bs=selectedBlocks();if(!bs.length)return;
   var M=MODES[doc.mode];
   var all=bs.every(function(b){return T(b)===t});
-  var nt=all&&doc.mode==='write'?M.def:t;
+  var nt=all&&t!==M.def?M.def:t;
   commit();
   bs.forEach(function(b){b.setAttribute('data-t',nt)});
   changed(true);reveal();
@@ -776,6 +773,10 @@ ed.addEventListener('keydown',function(e){
   var mod=e.metaKey||e.ctrlKey;
   if(mod&&(e.key==='z'||e.key==='Z')){e.preventDefault();if(e.shiftKey)redo();else undo();return}
   if(mod&&(e.key==='y'||e.key==='Y')){e.preventDefault();redo();return}
+  if(mod&&!e.shiftKey&&!e.altKey&&doc.mode==='script'&&/^[1-7]$/.test(e.key)){
+    /* the same element numbers Final Draft uses, with Centered on 7 */
+    e.preventDefault();setType(['scene','action','character','paren','dialogue','transition','center'][+e.key-1]);return;
+  }
   if(e.key==='Tab'){
     e.preventDefault();
     if(doc.mode==='script'){
@@ -824,6 +825,7 @@ function modeUI(){
   if(doc.mode==='lyrics'){
     SECTIONS.forEach(function(n){tb(n,'',function(){insertSection(n)})});
     fmt.appendChild(el('span','sep'));
+    tb('Chords','',function(){setType('chords')},'chords');
     var sb=tb('Syllables',prefs.syl?'on':'',function(){prefs.syl=!prefs.syl;savePrefs();sb.classList.toggle('on',prefs.syl);sb.setAttribute('aria-pressed',prefs.syl);derived()});
     sb.setAttribute('aria-pressed',prefs.syl);
   }else{
@@ -876,119 +878,6 @@ function convert(from,to){
   return out;
 }
 
-/* ================= turning text into blocks ================= */
-var SCENE=/^(INT|EXT|EST|INT\.?\s*\/\s*EXT|EXT\.?\s*\/\s*INT|I\s*\/\s*E)[.\s]/i;
-function textLines(text){
-  return text.replace(/\r\n?/g,'\n').replace(/\f/g,'\n').split('\n').map(function(raw){
-    var m=/^[ \t]*/.exec(raw)[0],lead=0,i;
-    for(i=0;i<m.length;i++)lead+=m[i]==='\t'?4:1;
-    var t=raw.trim();
-    return t?{text:t,blank:false,ind:lead*7.2}:{blank:true};
-  });
-}
-function build(mode,L){return mode==='script'?buildScript(L):mode==='lyrics'?buildLyrics(L):buildWrite(L)}
-
-function buildWrite(L){
-  var out=[],nb=L.filter(function(l){return !l.blank});
-  var pdf=nb.length>0&&nb[0].r!=null,bodyH=0,R=0,X=0,wrapped=false;
-  if(pdf){bodyH=median(nb.map(function(l){return l.h}));R=pct(nb.map(function(l){return l.r}),.9);X=pct(nb.map(function(l){return l.x}),.1);wrapped=true}
-  else{
-    var runs=0,longRuns=0,hasBlank=false,i;
-    for(i=0;i<L.length;i++){if(L[i].blank)hasBlank=true;else if(i&&!L[i-1].blank){runs++;if(L[i-1].text.length>=45)longRuns++}}
-    wrapped=hasBlank&&runs>=3&&longRuns/runs>0.7&&pct(nb.map(function(l){return l.text.length}),.9)<=100;
-  }
-  var cur=null,prev=null;
-  L.forEach(function(l){
-    if(l.blank){cur=null;prev=null;return}
-    var text=l.text.replace(/\s+/g,' '),t='p',m,marked=false;
-    if(pdf&&bodyH&&text.length<140){var k=l.h/bodyH;if(k>=1.55)t='h1';else if(k>=1.18)t='h2'}
-    if(!pdf){
-      if((m=/^#\s+(.*)/.exec(text))){t='h1';text=m[1];marked=true}
-      else if((m=/^#{2,6}\s+(.*)/.exec(text))){t='h2';text=m[1];marked=true}
-      else if((m=/^>\s?(.*)/.exec(text))){t='quote';text=m[1]}
-    }
-    if(t==='p'&&(m=/^[\u2022\u00b7\u25aa\u25e6\u2023\u2013*-]\s+(.*)/.exec(text))){t='bullet';text=m[1];marked=true}
-    var join=false;
-    if(cur&&prev&&wrapped&&!marked){
-      if(pdf){
-        var prevShort=prev.r<R-0.12*(R-X),indent=l.x-prev.x>0.8*bodyH;
-        if(cur.t==='bullet'&&t==='p')join=!prevShort;
-        else join=cur.t===t&&(t!=='p'||(!prevShort&&!indent));
-      }else join=cur.t===t&&t!=='h1'&&t!=='h2';
-    }
-    if(join){
-      if(/[a-z]-$/.test(cur.text)&&/^[a-z]/.test(text))cur.text=cur.text.slice(0,-1)+text;else cur.text+=' '+text;
-    }else{cur={t:t,text:text};out.push(cur)}
-    prev=l;
-  });
-  return out;
-}
-function buildLyrics(L){
-  var out=[];
-  L.forEach(function(l){
-    if(l.blank){if(out.length&&out[out.length-1].text)out.push({t:'line',text:''});return}
-    var text=l.text.replace(/\s+/g,' '),sec=asSection(text);
-    out.push(sec?{t:'section',text:sec}:{t:'line',text:text});
-  });
-  while(out.length&&!out[out.length-1].text)out.pop();
-  return out;
-}
-function buildScript(L){
-  var nb=L.filter(function(l){return !l.blank&&l.text});
-  var base=0,useInd=false;
-  if(nb.length&&nb[0].ind!=null){
-    var cnt={};nb.forEach(function(l){var k=Math.round(l.ind/4)*4;cnt[k]=(cnt[k]||0)+1});
-    var need=Math.max(2,nb.length*0.05),keys=Object.keys(cnt).map(Number).sort(function(a,b){return a-b});
-    base=keys[0];for(var q=0;q<keys.length;q++){if(cnt[keys[q]]>=need){base=keys[q];break}}
-    useInd=nb.filter(function(l){return l.ind-base>=40}).length>=2;
-  }
-  var out=[],cur=null,inDlg=false,prevBlank=true;
-  for(var i=0;i<L.length;i++){
-    var l=L[i];
-    if(l.blank||!l.text){cur=null;inDlg=false;prevBlank=true;continue}
-    if(l.pb)cur=null;
-    var S=l.text.replace(/\s+/g,' ').trim();
-    if(/^\(?(MORE|CONTINUED)\)?:?$/i.test(S)||/^CONTINUED:?\s*(\(\d+\))?$/i.test(S))continue;
-    var t=null,d=useInd?Math.max(0,l.ind-base):0;
-    S=S.replace(/^\d+[A-Z]?\.?\s+(?=(INT|EXT|EST|I\/E)[.\s\/])/,'');
-    if(/^\.[^.]/.test(S)){t='scene';S=S.slice(1)}
-    else if(S.charAt(0)==='@'){t='character';S=S.slice(1)}
-    else if(S.charAt(0)==='>'&&!/<$/.test(S)){t='transition';S=S.slice(1).trim()}
-    else if(S.charAt(0)==='!'){t='action';S=S.slice(1)}
-    var caps=/[A-Z]/.test(S)&&S===S.toUpperCase();
-    if(!t&&SCENE.test(S)&&d<40){t='scene';S=S.replace(/\s+\d+[A-Z]?\.?$/,'')}
-    if(!t&&caps&&(/TO:$/.test(S)||/^(FADE OUT|FADE TO BLACK|CUT TO BLACK|SMASH CUT|DISSOLVE TO)/.test(S)||(useInd&&d>=230)))t='transition';
-    if(!t){
-      if(useInd){
-        if(d>=130)t=caps?'character':'action';
-        else if(d>=40)t=(S.charAt(0)==='('||(cur&&cur.t==='paren'&&cur.open))?'paren':'dialogue';
-        else t='action';
-      }else if(inDlg)t=S.charAt(0)==='('||(cur&&cur.t==='paren'&&cur.open)?'paren':'dialogue';
-      else{
-        var nx=L[i+1],bare=S.replace(/\s*\([^)]*\)\s*$/,'');
-        t=(caps&&prevBlank&&S.length<=42&&nx&&!nx.blank&&nx.text&&!/[.!?,;:]$/.test(bare))?'character':'action';
-      }
-    }
-    prevBlank=false;
-    if(t==='character')inDlg=true;else if(t!=='dialogue'&&t!=='paren')inDlg=false;
-    var open=false;
-    if(t==='paren'){open=!/\)$/.test(S);S=S.replace(/^\(\s*/,'').replace(/\s*\)$/,'')}
-    if(cur&&cur.t===t&&(t==='action'||t==='dialogue'||(t==='paren'&&cur.open))){cur.text+=' '+S;cur.open=open}
-    else{cur={t:t,text:S,open:open};out.push(cur)}
-  }
-  return out;
-}
-function suggestMode(L){
-  var nb=L.filter(function(l){return !l.blank&&l.text});if(!nb.length)return 'write';
-  var scenes=0,cues=0,secs=0;
-  nb.forEach(function(l){var s=l.text;if(SCENE.test(s.replace(/^\d+[A-Z]?\.?\s+/,'')))scenes++;else if(/[A-Z]/.test(s)&&s===s.toUpperCase()&&s.length<32)cues++;if(asSection(s))secs++});
-  if(scenes>=2||(scenes>=1&&cues>=4))return 'script';
-  var lens=nb.map(function(l){return l.text.length});
-  if(secs>=1&&median(lens)<=60)return 'lyrics';
-  if(nb.length>=6&&median(lens)<=46&&pct(lens,.9)<=72)return 'lyrics';
-  return 'write';
-}
-
 /* ================= PDF ================= */
 var pdfLib=null;
 function loadPdf(){
@@ -1004,49 +893,478 @@ function loadPdf(){
   });
   return pdfLib;
 }
+/* ================= turning text into blocks =================
+   Lines come from pasted text (textLines) or a PDF (pdfLines). Each line is
+   {text, blank, ind, x, r, h, page, pb, pw, pm, segs}; geometry is null for pasted text.
+   build(mode, lines) returns [{t, text}] for the editor. */
+var SCENE=/^(INT|EXT|EST|INT\.?\s*\/\s*EXT|EXT\.?\s*\/\s*INT|I\s*\/\s*E)[.\s]/i;
+var SCENE_LOOSE=/^(scene|sc\.)\s*#?\d+[a-z]?\b/i;
+var SCENE_TIME=/\s[-\u2013\u2014]\s*(DAY|NIGHT|DAWN|DUSK|MORNING|AFTERNOON|EVENING|LATER|MOMENTS LATER|CONTINUOUS|SAME|SAME TIME|SUNSET|SUNRISE)$/i;
+var TRANS=/^(FADE OUT|FADE TO BLACK|FADE TO WHITE|CUT TO BLACK|SMASH CUT|MATCH CUT|JUMP CUT|DISSOLVE TO|WIPE TO|IRIS OUT)\b/;
+var EDGE_NUM=/^\d{1,3}[A-Z]{0,2}\.?$|^\*+$/;
+var PAGE_NUM=/^(page\s*)?[-\u2013\u2014]?\s*\d{1,4}\.?\s*[-\u2013\u2014]?(\s*(of|\/)\s*\d+)?$/i;
+
+var LIG={'\ufb00':'ff','\ufb01':'fi','\ufb02':'fl','\ufb03':'ffi','\ufb04':'ffl','\ufb05':'st','\ufb06':'st'};
+function cleanText(s){
+  s=s.replace(/[\ufb00-\ufb06]/g,function(c){return LIG[c]||c});
+  return s.replace(/\u00ad/g,'').replace(/[\u200b\ufeff]/g,'').replace(/[\u00a0\u2000-\u200a\u202f]/g,' ').replace(/\s+/g,' ').trim();
+}
+function isCaps(s){return /[A-Z]/.test(s)&&s===s.toUpperCase()}
+function live(L){return L.filter(function(l){return !l.blank&&l.text})}
+
+function textLines(text){
+  return text.replace(/\r\n?/g,'\n').replace(/\f/g,'\n').split('\n').map(function(raw){
+    var m=/^[ \t]*/.exec(raw)[0],lead=0,i;
+    for(i=0;i<m.length;i++)lead+=m.charAt(i)==='\t'?4:1;
+    var t=cleanText(raw);
+    return t?{text:t,blank:false,ind:lead*7.2,x:lead*7.2,r:null,h:null}:{blank:true};
+  });
+}
+function build(mode,L){return mode==='script'?buildScript(L):mode==='lyrics'?buildLyrics(L):buildWrite(L)}
+
+/* ---------- section labels and chord lines (lyrics) ---------- */
+var SEC_WORDS='intro|verse|pre[- ]?chorus|post[- ]?chorus|chorus|hook|bridge|refrain|interlude|instrumental|outro|breakdown|drop|coda|tag|solo|vamp|turnaround|ending|middle 8|middle eight';
+var SEC_CORE=/^(intro|verse|pre[- ]?chorus|post[- ]?chorus|chorus|hook|bridge|refrain|outro)/i;
+var SEC_RE=new RegExp('^('+SEC_WORDS+')(?:\\s*(?:#|no\\.?)?\\s*(\\d{1,2}|[ivx]{1,4}|one|two|three|four|five|six|seven|eight|nine|ten))?(?:\\s*[-:,]?\\s*\\(?(?:x\\s*(\\d)|(\\d)\\s*x|repeats?(?:\\s*(\\d))?)\\)?)?$','i');
+var SEC_ABBR={v:'Verse',vs:'Verse',c:'Chorus',ch:'Chorus',chr:'Chorus',pc:'Pre-Chorus',pre:'Pre-Chorus',b:'Bridge',br:'Bridge',h:'Hook'};
+var NUM_WORD={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,i:1,ii:2,iii:3,iv:4,v:5,vi:6,vii:7,viii:8,ix:9,x:10};
+function secName(w){
+  w=w.toLowerCase().replace(/\s+/g,' ');
+  if(/^pre/.test(w))return 'Pre-Chorus';
+  if(/^post/.test(w))return 'Post-Chorus';
+  if(/^middle/.test(w))return 'Middle 8';
+  return w.charAt(0).toUpperCase()+w.slice(1);
+}
+/* strict is used while typing: only unmistakable labels convert */
+function asSection(s,strict){
+  s=(s||'').trim();if(!s||s.length>48)return null;
+  var wrap='',m;
+  if((m=/^\[(.+)\]$/.exec(s))){wrap='[';s=m[1].trim()}
+  else if((m=/^\((.+)\)$/.exec(s))){wrap='(';s=m[1].trim()}
+  else if((m=/^\{(.+)\}$/.exec(s))){wrap='{';s=m[1].trim()}
+  var colon=/:$/.test(s);s=s.replace(/\s*[:.]$/,'').trim();
+  m=SEC_RE.exec(s);
+  if(m){
+    if(strict&&!wrap&&!colon&&!m[2]&&!SEC_CORE.test(m[1]))return null;
+    var n=m[2]?(NUM_WORD[m[2].toLowerCase()]||parseInt(m[2],10)):0,rep=m[3]||m[4]||m[5];
+    return secName(m[1])+(n?' '+n:'')+(rep?' (x'+rep+')':'');
+  }
+  if(wrap==='[')return s;
+  if((wrap||colon)&&(m=/^([a-z]{1,3})\s*(\d)?$/i.exec(s))&&SEC_ABBR[m[1].toLowerCase()])return SEC_ABBR[m[1].toLowerCase()]+(m[2]?' '+m[2]:'');
+  return null;
+}
+var CHORD=/^[A-G][#b\u266f\u266d]?(?:maj|min|m|M|dim|aug|sus|add|\+|\u00b0)?\d{0,2}(?:(?:sus|add|maj|b|#)\d{1,2})*(?:\/[A-G][#b\u266f\u266d]?)?$/;
+function isChordLine(s){
+  var t=s.replace(/[|()\[\]]/g,' ').trim().split(/\s+/),n=0,rich=false,i;
+  if(!t[0]||t.length>16)return false;
+  for(i=0;i<t.length;i++){
+    if(/^(N\.?C\.?|x\d|\d+x|%|-+|\/)$/i.test(t[i]))continue;
+    if(!CHORD.test(t[i]))return false;
+    n++;if(/[#b\u266f\u266d\d\/]/.test(t[i].slice(1)))rich=true;
+  }
+  return n>=2||(n===1&&rich);
+}
+
+/* ---------- prose ---------- */
+var HEAD_WORD=/^(chapter|part|book|act|prologue|epilogue|introduction|preface|foreword|afterword|appendix|interlude)\b/i;
+var BREAK_LINE=/^(#{1,3}|\*|\*(\s*\*){2,}|-{3,}|_{3,}|~{3,}|\u2022(\s*\u2022){2,}|\u2042|\u00a7)$/;
+function isCentered(l,X,R){
+  if(l.pm==null||l.r==null)return false;
+  return Math.abs((l.x+l.r)/2-l.pm)<0.03*l.pw&&l.x-X>0.05*l.pw&&R-l.r>0.05*l.pw;
+}
+function leftMargin(nb,share){
+  var cnt={},keys,i,need=Math.max(2,nb.length*(share||0.08));
+  nb.forEach(function(l){var k=Math.round(l.ind/6)*6;cnt[k]=(cnt[k]||0)+1});
+  keys=Object.keys(cnt).map(Number).sort(function(a,b){return a-b});
+  for(i=0;i<keys.length;i++){if(cnt[keys[i]]+(cnt[keys[i]+6]||0)>=need)return keys[i]}
+  return keys.length?keys[0]:0;
+}
+function buildWrite(L){
+  var out=[],nb=live(L),pdf=nb.length>0&&nb[0].r!=null,bodyH=0,R=0,X=0,wrapped=false,paraInd=0,i;
+  if(pdf){
+    bodyH=median(nb.map(function(l){return l.h}));R=pct(nb.map(function(l){return l.r}),.9);
+    X=Math.min.apply(null,nb.map(function(l){return l.x}));
+    var body=nb.filter(function(l){return l.r>=R-2*bodyH});
+    if(body.length>=3)X=pct(body.map(function(l){return l.x}),.25);
+    wrapped=true;
+    /* does this document start paragraphs with a first-line indent? */
+    var hits={};
+    for(i=0;i+1<L.length;i++){
+      var a=L[i],b=L[i+1];
+      if(a.blank||b.blank)continue;
+      var off=Math.round((a.x-X)/3)*3;
+      if(off>=0.8*bodyH&&off<8*bodyH&&Math.abs(b.x-X)<3)hits[off]=(hits[off]||0)+1;
+    }
+    Object.keys(hits).forEach(function(k){if(hits[k]>=2&&(!paraInd||hits[k]>hits[paraInd]))paraInd=+k});
+  }else{
+    /* pasted text that was hard-wrapped: sentences run over the line ends */
+    var runs=0,over=0;
+    for(i=1;i<L.length;i++){if(!L[i].blank&&!L[i-1].blank){runs++;if(!/[.!?:;,"\u201d)]$/.test(L[i-1].text)&&/^[a-z]/.test(L[i].text))over++}}
+    wrapped=runs>=3&&over/runs>=0.3&&pct(nb.map(function(l){return l.text.length}),.9)<=100;
+  }
+  var words={};
+  var cut=false;
+  nb.forEach(function(l){
+    var w=l.text.toLowerCase().match(/[a-z]+(?:-[a-z]+)*/g)||[],end=/[A-Za-z]-$/.test(l.text);
+    if(cut)w.shift();if(end)w.pop();cut=end; /* the two halves of a broken word are not words */
+    w.forEach(function(x){words[x]=1});
+  });
+  function unbreak(a,b){
+    var head=/([A-Za-z]+)-$/.exec(a),tail=/^[a-z]+/.exec(b);
+    if(!head||!tail)return a+' '+b;
+    var h=head[1].toLowerCase(),joined=h+tail[0];
+    if(words[joined])return a.slice(0,-1)+b;
+    if(words[h+'-'+tail[0]]||(words[h]&&words[tail[0]]&&h.length>2&&tail[0].length>2))return a+b;
+    return a.slice(0,-1)+b;
+  }
+  var cur=null,prev=null,prevBlank=true,lastHead=false;
+  for(i=0;i<L.length;i++){
+    var l=L[i];
+    if(l.blank){cur=null;prev=null;prevBlank=true;continue}
+    var text=l.text,t='p',m,marked=false,next=L[i+1],nextBlank=!next||next.blank;
+    var cen=pdf&&isCentered(l,X,R);
+    if(BREAK_LINE.test(text)&&(cen||prevBlank||!pdf)){out.push({t:'p',text:'* * *'});cur=null;prev=null;prevBlank=true;lastHead=false;continue}
+    var bare=!/[.,;:!]$/.test(text)&&text.length<=64&&text.split(' ').length<=9;
+    if(pdf&&bodyH&&text.length<140){var k=l.h/bodyH;if(k>=1.55)t='h1';else if(k>=1.18)t='h2'}
+    if(t==='p'&&!pdf){
+      if((m=/^#\s+(.*)/.exec(text))){t='h1';text=m[1];marked=true}
+      else if((m=/^#{2,6}\s+(.*)/.exec(text))){t='h2';text=m[1];marked=true}
+      else if((m=/^>\s?(.*)/.exec(text))){t='quote';text=m[1]}
+    }
+    if(t==='p'&&bare&&(cen||(prevBlank&&nextBlank))){
+      if(HEAD_WORD.test(text)&&text.split(' ').length<=6)t='h1';
+      else if(isCaps(text)&&/[A-Z]{2}/.test(text))t='h2';
+      else if(cen&&lastHead)t='h2';
+      else if(prevBlank&&nextBlank&&/^\d+(\.\d+)*\.?\s+[A-Z]/.test(text)&&text.length<=48)t='h2';
+    }
+    if(t==='p'&&(m=/^[\u2022\u00b7\u25aa\u25e6\u2023\u2013*-]\s+(.*)/.exec(text))){t='bullet';text=m[1];marked=true}
+    /* block quote: lines set in from the body on both sides, in a document that does not indent paragraphs this way */
+    if(t==='p'&&pdf&&!cen){
+      var off2=l.x-X;
+      if(off2>1.5*bodyH&&R-l.r>bodyH&&Math.abs(off2-paraInd)>3){
+        var sameNext=next&&!next.blank&&Math.abs(next.x-l.x)<3,samePrev=prev&&Math.abs(prev.x-l.x)<3&&cur&&cur.t==='quote';
+        if(sameNext||samePrev||(prevBlank&&nextBlank&&!(cur&&cur.t==='bullet')))t='quote';
+      }
+    }
+    var join=false;
+    if(cur&&prev&&wrapped&&!marked){
+      if(pdf){
+        var first=text.split(' ')[0],est=(l.r-l.x)*first.length/Math.max(1,text.length);
+        var fits=prev.r+0.3*bodyH+est<=R+1,indent=l.x-prev.x>0.8*bodyH;
+        if(cur.t==='bullet'&&t==='p')join=l.x-X>0.5*bodyH&&!fits;
+        else if(t==='quote'&&cur.t==='quote')join=Math.abs(l.x-prev.x)<3;
+        else if(t==='h1'||t==='h2')join=cur.t===t&&!cen;
+        else join=cur.t===t&&!indent&&!fits&&!cen;
+      }else join=cur.t===t&&t!=='h1'&&t!=='h2';
+    }
+    if(join){
+      cur.text=unbreak(cur.text,text);
+    }else{cur={t:t,text:text};out.push(cur)}
+    lastHead=t==='h1'||t==='h2';
+    prev=l;prevBlank=false;
+  }
+  return out;
+}
+
+/* ---------- lyrics ---------- */
+var BYLINE=/^(words|lyrics?|music|written|composed|song|arranged)\b.*\bby\b|^by\s+\S/i;
+var RIGHTS=/^(\(c\)|\u00a9|copyright\b)|all rights reserved/i;
+function buildLyrics(L){
+  var out=[],nb=live(L),bodyH=nb.length&&nb[0].h?median(nb.map(function(l){return l.h})):0,title='',seen=0;
+  L.forEach(function(l){
+    if(l.blank){if(out.length&&out[out.length-1].text)out.push({t:'line',text:''});return}
+    var text=l.text;seen++;
+    if(RIGHTS.test(text))return;
+    if(seen<=5&&BYLINE.test(text))return;
+    if(!title&&seen<=3&&bodyH&&l.h>=1.2*bodyH&&text.length<70&&!asSection(text)){title=text;return}
+    var sec=asSection(text);
+    if(sec){out.push({t:'section',text:sec});return}
+    if(isChordLine(text)){out.push({t:'chords',text:text.split(/\s+/).join('   ')});return}
+    out.push({t:'line',text:text});
+  });
+  while(out.length&&!out[out.length-1].text)out.pop();
+  while(out.length&&!out[0].text)out.shift();
+  if(!out.some(function(x){return x.t==='section'}))labelChorus(out);
+  out.title=title;
+  return out;
+}
+/* with no labels at all, a stanza that comes back word for word is the chorus */
+function labelChorus(out){
+  var st=[],cur=null,count={},i;
+  out.forEach(function(x,idx){
+    if(x.t==='line'&&x.text){if(!cur){cur={at:idx,key:''};st.push(cur)}cur.key+=x.text.toLowerCase().replace(/[^a-z0-9 ]/g,'')+'|';cur.n=(cur.n||0)+1}
+    else if(!x.text)cur=null;
+  });
+  if(st.length<3)return;
+  st.forEach(function(s){count[s.key]=(count[s.key]||0)+1});
+  for(i=st.length-1;i>=0;i--){
+    if(count[st[i].key]>=2&&st[i].n>=2)out.splice(st[i].at,0,{t:'section',text:'Chorus'});
+  }
+}
+
+/* ---------- screenplay ---------- */
+function cueLike(s){
+  if(!s||s.length>45||s.charAt(0)==='('||SCENE.test(s))return false;
+  if(!/^[A-Za-z0-9"'\u201c]/.test(s)||s.split(' ').length>6)return false;
+  var bare=s.replace(/\s*\([^)]*\)\s*$/,'').replace(/\s*\^$/,'').trim();
+  return !!bare&&!/[.!?,;:]$/.test(bare.replace(/\b(MR|MRS|MS|DR|SGT|LT|CAPT|JR|SR|ST)\.$/i,''));
+}
+/* drop the furniture a script PDF carries: scene numbers and revision marks at the edges, (MORE), CONTINUED */
+function prepScript(L){
+  var out=[],more=false;
+  L.forEach(function(l){
+    if(l.blank||!l.text){out.push(l);return}
+    var c=l;
+    if(l.segs){
+      var s=l.segs.slice();
+      if(s.length>1&&EDGE_NUM.test(s[0].text))s.shift();
+      if(s.length>1&&EDGE_NUM.test(s[s.length-1].text))s.pop();
+      if(s.length!==l.segs.length){
+        c={};for(var k in l)c[k]=l[k];
+        c.text=s.map(function(x){return x.text}).join(' ');c.x=c.ind=s[0].x;c.r=s[s.length-1].r;c.segs=s.length>1?s:null;
+      }
+    }
+    if(/^\(?\s*MORE\s*\)?$/i.test(c.text)){more=true;return}
+    if(/^\(?\s*CONTINUED\s*\)?:?\s*(\(\d+\))?$/i.test(c.text))return;
+    if(more){if(c===l){c={};for(var k2 in l)c[k2]=l[k2]}c.afterMore=true;more=false}
+    out.push(c);
+  });
+  return out;
+}
+function buildScript(L0){
+  var L=prepScript(L0),nb=live(L),pos=nb.length>0&&nb[0].r!=null,hasInd=nb.length>0&&nb[0].ind!=null;
+  var X=hasInd?leftMargin(nb):0,R=pos?pct(nb.map(function(l){return l.r}),.95):0;
+  var useInd=hasInd&&nb.filter(function(l){return l.ind-X>=40}).length>=2;
+  function d(l){return useInd?Math.max(0,l.ind-X):0}
+  function cen(l){return pos&&isCentered(l,X,R)}
+  var out=[],cur=null,i,start=0;
+
+  /* speakers written as "Name: line" in mixed case count only if the name recurs */
+  var named={},namedAll=0,cueNames={};
+  nb.forEach(function(l){
+    var m=/^([A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*){0,2})(?:\s*\([^)]*\))?:\s+\S/.exec(l.text);
+    if(m&&!SCENE.test(l.text)){named[m[1]]=(named[m[1]]||0)+1;namedAll++}
+    if(isCaps(l.text)&&cueLike(l.text))cueNames[l.text.replace(/\s*\([^)]*\)\s*$/,'')]=1;
+  });
+  function inlineCue(s){
+    var m=/^([A-Z][A-Za-z0-9.'# -]{0,30}?)(\s*\([^)]*\))?:\s+(\S.*)$/.exec(s);
+    if(!m||SCENE.test(s)||/^(NOTE|FADE|CUT|DISSOLVE|SUPER|TITLE|INSERT|ANGLE|CLOSE)\b/i.test(m[1]))return null;
+    if(!(isCaps(m[1])&&m[1].length>=2)&&!(named[m[1]]>=2)&&!cueNames[m[1].toUpperCase()]&&!(namedAll>=2&&named[m[1]]))return null;
+    return {name:m[1]+(m[2]||''),text:m[3]};
+  }
+  function speech(text){
+    var m=/^\(([^)]{1,70})\)\s+(\S.*)$/.exec(text);
+    if(m){out.push({t:'paren',text:m[1]});cur={t:'dialogue',text:m[2]};out.push(cur)}
+    else if(/^\(.*\)$/.test(text)){cur={t:'paren',text:text.slice(1,-1).trim()};out.push(cur)}
+    else if(cur&&cur.t==='dialogue')cur.text+=' '+text;
+    else{cur={t:'dialogue',text:text};out.push(cur)}
+  }
+
+  /* title page: a sparse, mostly centred first page with no scene on it */
+  if(pos){
+    var p1=nb.filter(function(l){return l.page===1}),pages=nb[nb.length-1].page;
+    if(pages>=2&&p1.length&&p1.length<=24&&!p1.some(function(l){return SCENE.test(l.text)||SCENE_LOOSE.test(l.text)})){
+      var c1=p1.filter(cen).length,by=p1.some(function(l){return /\b(written|screenplay|teleplay|story|created)\s+by\b|^by$/i.test(l.text)});
+      if(by||c1>=Math.max(2,p1.length*0.5)){
+        p1.forEach(function(l){out.push({t:'center',text:l.text})});
+        while(start<L.length&&(L[start].blank||L[start].page===1))start++;
+      }
+    }
+  }
+
+  var inDlg=false,cuePos=false,dlgInd=0,prevBlank=true,lastCue='',skipBlank=-1;
+  function isCue(idx){
+    var l=L[idx],s=l.text;
+    if(!cueLike(s))return false;
+    var n=L[idx+1],dd=d(l),strong=pos&&(dd>=100||cen(l));
+    if(!n)return false;
+    if(n.blank){
+      var n2=L[idx+2];
+      if(strong&&n2&&!n2.blank&&d(n2)>=30&&d(n2)<135&&!(isCaps(n2.text)&&cueLike(n2.text))){skipBlank=idx+1;return true}
+      return false;
+    }
+    if(SCENE.test(n.text))return false;
+    if(strong)return n.text.charAt(0)==='('||!(isCaps(n.text)&&cueLike(n.text)&&Math.abs(d(n)-dd)<20);
+    return prevBlank&&(isCaps(s)||!!cueNames[s.replace(/\s*\([^)]*\)\s*$/,'').toUpperCase()]);
+  }
+  function dual(idx){
+    var a=L[idx].segs[0],b=L[idx].segs[1],split=(a.r+b.x)/2,left=[],right=[],j;
+    for(j=idx+1;j<L.length&&!L[j].blank;j++){
+      (L[j].segs||[{x:L[j].x,text:L[j].text}]).forEach(function(s){(s.x<split?left:right).push(s.text)});
+    }
+    [[a.text,left],[b.text,right]].forEach(function(side){
+      out.push({t:'character',text:side[0]});cur=null;
+      side[1].forEach(speech);
+    });
+    return j-1;
+  }
+
+  for(i=start;i<L.length;i++){
+    var l=L[i];
+    if(l.blank||!l.text){
+      if(i===skipBlank)continue;
+      cur=null;inDlg=false;prevBlank=true;continue;
+    }
+    var S=l.text,dd=d(l),t=null,caps=isCaps(S),m;
+    if(l.pb&&cur&&!inDlg&&/[.!?)"\u201d\u2026:-]$/.test(cur.text))cur=null;
+    if(l.pb&&inDlg&&!l.afterMore&&!(cuePos&&dd>=30&&dd<135))inDlg=false;
+
+    if(l.segs&&l.segs.length===2&&isCaps(l.segs[0].text)&&isCaps(l.segs[1].text)&&cueLike(l.segs[0].text)&&cueLike(l.segs[1].text)&&L[i+1]&&!L[i+1].blank){
+      i=dual(i);cur=null;inDlg=false;prevBlank=false;continue;
+    }
+    S=S.replace(/^\d+[A-Z]?\.?\s+(?=(INT|EXT|EST|I\/E)[.\s\/])/,'');
+    if(/^\.[^.]/.test(S)){t='scene';S=S.slice(1)}
+    else if(S.charAt(0)==='@'){t='character';S=S.slice(1)}
+    else if(S.charAt(0)==='>'&&/<$/.test(S)){t='center';S=S.slice(1,-1).trim()}
+    else if(S.charAt(0)==='>'){t='transition';S=S.slice(1).trim()}
+    else if(S.charAt(0)==='!'){t='action';S=S.slice(1)}
+    if(!t&&SCENE.test(S)&&(dd<60||cen(l))){t='scene';S=S.replace(/\s+\d+[A-Z]?\.?$/,'')}
+    if(!t&&SCENE_LOOSE.test(S)&&S.length<70&&prevBlank&&dd<60)t='scene';
+    if(!t&&SCENE_TIME.test(S)&&S.length<70&&prevBlank&&!inDlg&&dd<60&&(caps||!L[i+1]||L[i+1].blank))t='scene';
+    if(!t&&caps&&(/TO:$/.test(S)||TRANS.test(S)||(pos&&dd>=200&&l.r>=R-30&&S.length<32)))t='transition';
+    if(!t&&(m=inlineCue(S))){
+      out.push({t:'character',text:m.name});cur=null;speech(m.text);
+      inDlg=true;cuePos=false;dlgInd=dd;lastCue=m.name;prevBlank=false;continue;
+    }
+    if(!t&&inDlg&&cuePos&&dlgInd>=30&&dd<15&&S.charAt(0)!=='(')inDlg=false;
+    if(!t&&inDlg&&(caps||dd>=dlgInd+40)&&isCue(i))inDlg=false;
+    if(!t){
+      if(inDlg)t='speech';
+      else if(isCue(i))t='character';
+      else if(cen(l)&&S.length<60)t='center';
+      else t='action';
+    }
+    prevBlank=false;
+    if(t==='speech'){
+      if(cur&&cur.t==='paren'&&cur.open){cur.text+=' '+S.replace(/\)$/,'');cur.open=!/\)$/.test(S)}
+      else if(S.charAt(0)==='('&&!/\)/.test(S)){cur={t:'paren',text:S.slice(1).trim(),open:true};out.push(cur)}
+      else speech(S);
+      continue;
+    }
+    if(t==='character'){
+      var name=S.replace(/\s*\^$/,''),base=name.replace(/\s*\([^)]*\)\s*$/,'');
+      var contd=/\(\s*CONT(['\u2019]?D|\.|INUED)\s*\)/i.test(name),lastOut=out[out.length-1];
+      inDlg=true;cuePos=pos&&(dd>=100||cen(l));
+      var nx=L[i+1]&&!L[i+1].blank?L[i+1]:L[i+2];dlgInd=nx&&!nx.blank?d(nx):0;
+      if(contd&&l.afterMore&&base===lastCue&&lastOut&&lastOut.t==='dialogue'){cur=lastOut;continue}
+      out.push({t:'character',text:name});cur=null;lastCue=base;
+      continue;
+    }
+    inDlg=false;
+    if(t==='action'&&cur&&cur.t==='action')cur.text+=' '+S;
+    else{cur={t:t,text:S};out.push(cur)}
+  }
+  out.forEach(function(x){delete x.open});
+  return out;
+}
+
+/* ---------- which kind of document is this? ---------- */
+function suggestMode(L){
+  var nb=live(L);if(!nb.length)return 'write';
+  var lens=nb.map(function(l){return l.text.length}),med=median(lens),secs=0,chords=0,scenes=0,chars=0,wraps=0,pairs=0,i;
+  nb.forEach(function(l){if(asSection(l.text))secs++;else if(isChordLine(l.text))chords++});
+  var sc=buildScript(L);
+  sc.forEach(function(x){if(x.t==='scene')scenes++;else if(x.t==='character')chars++});
+  for(i=0;i+1<L.length;i++){
+    if(L[i].blank||L[i+1].blank)continue;
+    pairs++;if(!/[.!?:;,"\u201d)]$/.test(L[i].text)&&/^[a-z]/.test(L[i+1].text))wraps++;
+  }
+  var wrapFrac=pairs?wraps/pairs:0;
+  if(scenes>=2)return 'script';
+  if((secs>=2||(secs>=1&&chords>=1))&&med<=60)return 'lyrics';
+  if((scenes>=1&&chars>=3)||(chars>=4&&chars/Math.max(1,sc.length)>=0.15&&!secs))return 'script';
+  if(secs>=1&&med<=60&&wrapFrac<0.15)return 'lyrics';
+  if(nb.length>=6&&med<=46&&pct(lens,.9)<=72&&wrapFrac<0.15)return 'lyrics';
+  return 'write';
+}
+/* one line for the toast after an import */
+function importSummary(mode,data){
+  var c={},names={};
+  data.forEach(function(x){c[x.t]=(c[x.t]||0)+1;if(x.t==='character')names[x.text.replace(/\s*\([^)]*\)\s*$/,'').toUpperCase()]=1});
+  function n(k,one,many){var v=k||0;return v+' '+(v===1?one:many)}
+  if(mode==='script')return 'Script: '+n(c.scene,'scene','scenes')+', '+n(Object.keys(names).length,'character','characters')+', '+n(c.dialogue,'speech','speeches');
+  if(mode==='lyrics')return 'Lyrics: '+n(c.section,'section','sections')+', '+n(data.filter(function(x){return x.t==='line'&&x.text}).length,'line','lines');
+  return 'Writing: '+n((c.h1||0)+(c.h2||0),'heading','headings')+', '+n((c.p||0)+(c.quote||0)+(c.bullet||0),'paragraph','paragraphs');
+}
+
+/* ================= reading a PDF =================
+   pdf.js gives loose text runs with positions. This rebuilds lines, removes running
+   headers, footers and page numbers, and marks blank lines from the vertical gaps. */
 function pdfLines(buf,progress){
   return loadPdf().then(function(lib){
     return lib.getDocument({data:new Uint8Array(buf),isEvalSupported:false,useSystemFonts:true}).promise;
   }).then(function(pdf){
-    var all=[],p=1,N=pdf.numPages;
+    var pages=[],p=1,N=pdf.numPages;
     function step(){
-      if(p>N)return all;
+      if(p>N)return pages;
       progress(p,N);
-      return pdf.getPage(p).then(function(pg){return pg.getTextContent()}).then(function(tc){
-        var rows=[];
+      var view;
+      return pdf.getPage(p).then(function(pg){view=pg.view;return pg.getTextContent()}).then(function(tc){
+        var rows=[],styles=tc.styles||{},pw=view[2]-view[0],ph=view[3]-view[1];
         tc.items.forEach(function(it){
           if(!it.str||!it.str.trim())return;
           var tr=it.transform;if(Math.abs(tr[1])>0.3*Math.abs(tr[0]))return;
           var x=tr[4],y=tr[5],h=Math.sqrt(tr[2]*tr[2]+tr[3]*tr[3])||it.height||10,row=null,k;
           for(k=rows.length-1;k>=0&&k>=rows.length-8;k--){if(Math.abs(rows[k].y-y)<=Math.max(2,0.35*Math.min(h,rows[k].h))){row=rows[k];break}}
           if(!row){row={y:y,h:h,items:[]};rows.push(row)}
-          row.items.push({x:x,w:it.width||0,s:it.str,h:h});
+          row.items.push({x:x,w:it.width||0,s:it.str,h:h,mono:/mono|courier/i.test((styles[it.fontName]||{}).fontFamily||'')});
         });
         rows.sort(function(a,b){return b.y-a.y});
-        var lines=rows.map(function(row){
+        var lines=[];
+        rows.forEach(function(row){
           row.items.sort(function(a,b){return a.x-b.x});
-          var s='',end=null,hs=[];
+          var segs=[],seg=null,end=null,hs=[],mono=0;
           row.items.forEach(function(it){
-            if(end!=null&&it.x-end>0.18*it.h&&!/\s$/.test(s)&&!/^\s/.test(it.s))s+=' ';
-            s+=it.s;end=it.x+it.w;hs.push(it.h);
+            var gap=end==null?0:it.x-end;
+            if(!seg||gap>Math.max(2.4*it.h,26)){seg={x:it.x,r:it.x,s:''};segs.push(seg)}
+            else if(gap>0.18*it.h&&!/\s$/.test(seg.s)&&!/^\s/.test(it.s))seg.s+=' ';
+            seg.s+=it.s;seg.r=it.x+it.w;end=seg.r;hs.push(it.h);if(it.mono)mono++;
           });
-          return {text:s.replace(/\s+/g,' ').trim(),blank:false,x:row.items[0].x,ind:row.items[0].x,r:end,h:median(hs),y:row.y};
+          segs=segs.map(function(s){return {x:s.x,r:s.r,text:cleanText(s.s)}}).filter(function(s){return s.text});
+          if(!segs.length)return;
+          lines.push({text:segs.map(function(s){return s.text}).join(' '),blank:false,x:segs[0].x,ind:segs[0].x,r:segs[segs.length-1].r,
+            h:median(hs),y:row.y,page:p,pw:pw,pm:view[0]+pw/2,fy:(row.y-view[1])/ph,mono:mono*2>row.items.length,segs:segs.length>1?segs:null});
         });
-        var num=/^(page\s*)?[-\u2013]?\s*\d{1,4}\.?\s*[-\u2013]?(\s*(of|\/)\s*\d+)?$/i;
-        if(lines.length&&num.test(lines[0].text))lines.shift();
-        if(lines.length&&num.test(lines[lines.length-1].text))lines.pop();
-        lines.forEach(function(l,i){l.gap=i?lines[i-1].y-l.y:0;if(!i)l.pb=true;all.push(l)});
-        p++;return step();
+        pages.push(lines);p++;return step();
       });
     }
     return step();
-  }).then(function(all){
-    var gaps=all.filter(function(l){return l.gap>0}).map(function(l){return l.gap}),typ=median(gaps)||14,out=[];
-    all.forEach(function(l){if(l.gap>typ*1.45&&out.length)out.push({blank:true});out.push(l)});
+  }).then(function(pages){
+    /* running headers and footers: the same text, digits aside, in the page margin on several pages */
+    var seen={},N=pages.length,all=[];
+    pages.forEach(function(lines){
+      lines.forEach(function(l,i){
+        var edge=i<2||i>=lines.length-2;
+        if(edge&&(l.fy>0.9||l.fy<0.085)){l.key=(l.fy>0.5?'t':'b')+l.text.toLowerCase().replace(/\d+/g,'#');seen[l.key]=(seen[l.key]||0)+1}
+      });
+    });
+    pages.forEach(function(lines){
+      var kept=lines.filter(function(l){
+        if(!l.key)return true;
+        if(N>=2&&seen[l.key]>=Math.max(2,Math.ceil(N*0.4)))return false;
+        if(PAGE_NUM.test(l.text))return false;
+        if(/^\(?\s*continued\s*\)?:?$/i.test(l.text))return false;
+        return true;
+      });
+      kept.forEach(function(l,i){l.gap=i?kept[i-1].y-l.y:0;l.pb=!i;all.push(l)});
+    });
+    /* the line pitch is the smallest gap that keeps recurring; anything well beyond it is a blank line */
+    var bodyH=median(all.map(function(l){return l.h}))||12;
+    var gaps=all.map(function(l){return l.gap}).filter(function(g){return g>0.6*bodyH}).sort(function(a,b){return a-b});
+    var base=median(gaps)||bodyH*1.2,i,need=Math.max(3,gaps.length*0.08);
+    for(i=0;i<gaps.length;i++){
+      var g=gaps[i],n=0,j;
+      for(j=i;j<gaps.length&&gaps[j]<=g*1.12;j++)n++;
+      if(n>=need){base=gaps[i+Math.floor(n/2)];break}
+    }
+    var out=[];
+    all.forEach(function(l){if(l.gap>base*1.45&&out.length)out.push({blank:true});out.push(l)});
     if(out.length)out[0].pb=false;
+    out.pages=N;
     return out;
   });
 }
+
 
 /* ================= documents ================= */
 function newDoc(mode,title,data){
@@ -1256,7 +1574,7 @@ function chooseMode(name,L,isPdf){
       var b=el('button','choice'+(m===best?' best':''));
       var h=el('b','',MODES[m].name);if(m===best)h.appendChild(el('em','','Looks like this'));
       b.appendChild(h);b.appendChild(el('small','',MODE_HELP[m]));
-      b.addEventListener('click',function(){closeSheet();newDoc(m,name,build(m,L));if(matchMedia('(max-width:1023px)').matches)setSide(false)});
+      b.addEventListener('click',function(){closeSheet();var data=build(m,L);newDoc(m,data.title||name,data);toast(importSummary(m,data),null,null,4200);if(matchMedia('(max-width:1023px)').matches)setSide(false)});
       s.appendChild(b);
     });
     var c=el('button','plain','Cancel');c.addEventListener('click',closeSheet);s.appendChild(c);
@@ -1302,6 +1620,7 @@ function toText(fountain){
       else if(x.t==='paren')out.push('('+s+')');
       else if(x.t==='dialogue')out.push(s);
       else if(x.t==='transition'){s=s.toUpperCase();if(fountain&&!/TO:$/.test(s))s='> '+s;out.push('',s)}
+      else if(x.t==='center'){out.push('',fountain?'> '+s+' <':s)}
       else out.push('',s);
     });
     return out.join('\n').trim()+'\n';
@@ -1317,6 +1636,7 @@ function toText(fountain){
 function fileName(ext){return ((doc.title||'Untitled').replace(/[\/\\:*?"<>|]+/g,' ').trim()||'Untitled')+'.'+ext}
 function download(name,content,type){
   var blob=content instanceof Blob?content:new Blob([content],{type:type});
+  if(isNative){var nfr=new FileReader();nfr.onload=function(){native({kind:'save',name:name,data:String(nfr.result).split(',')[1]||''})};nfr.readAsDataURL(blob);return}
   var standalone=window.navigator.standalone||matchMedia('(display-mode: standalone)').matches;
   if(standalone&&navigator.canShare&&window.File){
     try{var f=new File([blob],name,{type:type});if(navigator.canShare({files:[f]})){navigator.share({files:[f]}).catch(function(){});return}}catch(e){}
@@ -1336,9 +1656,9 @@ function copyAll(){
 function wordDoc(){
   var d=data(),body='',m=doc.mode;
   var css=m==='script'
-    ?'body{font-family:"Courier New",Courier,monospace;font-size:12pt;line-height:1}p{margin:12pt 0 0}.scene{text-transform:uppercase;font-weight:bold;margin-top:24pt}.character{margin-left:2.2in;text-transform:uppercase}.dialogue{margin:0 1.5in 0 1in}.paren{margin:0 2in 0 1.6in}.transition{text-align:right;text-transform:uppercase}'
+    ?'body{font-family:"Courier New",Courier,monospace;font-size:12pt;line-height:1}p{margin:12pt 0 0}.scene{text-transform:uppercase;font-weight:bold;margin-top:24pt}.character{margin-left:2.2in;text-transform:uppercase}.dialogue{margin:0 1.5in 0 1in}.paren{margin:0 2in 0 1.6in}.transition{text-align:right;text-transform:uppercase}.center{text-align:center}'
     :m==='lyrics'
-    ?'body{font-family:Georgia,serif;font-size:12pt;line-height:1.5}p{margin:0}.section{font-family:Arial,sans-serif;font-size:10pt;font-weight:bold;margin-top:14pt}'
+    ?'body{font-family:Georgia,serif;font-size:12pt;line-height:1.5}p{margin:0}.section{font-family:Arial,sans-serif;font-size:10pt;font-weight:bold;margin-top:14pt}.chords{font-family:"Courier New",monospace;font-size:10pt;font-weight:bold}'
     :'body{font-family:Georgia,serif;font-size:12pt;line-height:1.5}p{margin:0 0 10pt}h1{font-size:22pt;margin:18pt 0 8pt}h2{font-size:15pt;margin:16pt 0 6pt}.quote{font-style:italic;margin-left:.4in}';
   d.forEach(function(x){
     var h=x.html.replace(/<br>/g,'');
@@ -1384,7 +1704,7 @@ $('#btnOut').addEventListener('click',function(){
   menu(this,[
     {label:'Copy all text',run:copyAll},
     navigator.share?{label:'Share',run:function(){navigator.share({title:doc.title||'Untitled',text:toText(false)}).catch(function(){})}}:null,
-    {label:'Print or save as PDF',run:function(){closePop();setTimeout(function(){window.print()},60)}},
+    {label:'Print or save as PDF',run:function(){closePop();setTimeout(function(){if(!native({kind:'print'}))window.print()},60)}},
     '-',
     {label:'Save as text',hint:'.txt',run:function(){download(fileName('txt'),toText(false),'text/plain')}},
     {label:'Save for Word',hint:'.doc',run:wordDoc},
@@ -1398,6 +1718,7 @@ $('#btnOut').addEventListener('click',function(){
 /* ================= appearance ================= */
 var THEMES={paper:['Paper','#f7f4ec','rgba(201,96,104,.8)','#efeadd','#1c2230'],mono:['Mono','#ffffff','rgba(0,0,0,.3)','#ffffff','#000'],studio:['Studio','#16141a','rgba(227,168,87,.8)','#1d1a22','#ebe6dc']};
 function applyPrefs(){
+  native({kind:'theme',theme:prefs.theme});
   document.documentElement.setAttribute('data-theme',prefs.theme);
   document.documentElement.style.setProperty('--fs',prefs.size);
   var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',THEMES[prefs.theme][3]);
@@ -1483,7 +1804,7 @@ function welcome(){
     titleEl.value=doc.title;fill(welcome());afterOpen(false);save();$('#saved').textContent='';
   }
   if(/^https?:$/.test(location.protocol)&&'serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(function(){})}
-  window.__margin={build:build,textLines:textLines,suggestMode:suggestMode,sylLine:sylLine,pdfLines:pdfLines,importFile:importFile,toText:toText};
+  window.__margin={importSummary:importSummary,asSection:asSection,isChordLine:isChordLine,build:build,textLines:textLines,suggestMode:suggestMode,sylLine:sylLine,pdfLines:pdfLines,importFile:importFile,toText:toText};
 })();
 })();
 </script>
